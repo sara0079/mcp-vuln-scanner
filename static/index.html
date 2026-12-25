@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MCP Vuln Scanner — Static AST & Dynamic JSON-RPC Discovery</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 24px; }
+    .container { max-width: 1320px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 16px; margin-bottom: 20px; }
+    .header h1 { margin: 0; font-size: 1.5rem; color: #38bdf8; }
+    .sub { color: #94a3b8; font-size: 0.9rem; margin-top: 4px; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    input { background: #0f172a; border: 1px solid #334155; color: #f8fafc; padding: 9px 12px; border-radius: 6px; flex: 1; min-width: 260px; font-family: monospace; }
+    .btn { background: #0284c7; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.88rem; }
+    .btn-purple { background: #7c3aed; }
+    .btn-green { background: #059669; }
+    .btn-slate { background: #334155; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+    .kpi-label { color: #94a3b8; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-val { font-size: 1.8rem; font-weight: 700; margin-top: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #1f2937; vertical-align: top; }
+    th { color: #94a3b8; background: #0f172a; }
+    .sev-CRITICAL { color: #f87171; font-weight: 700; }
+    .sev-HIGH { color: #fb923c; font-weight: 700; }
+    .sev-MEDIUM, .sev-LOW { color: #facc15; font-weight: 600; }
+    code { background: #1e293b; padding: 2px 6px; border-radius: 4px; color: #7dd3fc; font-size: 0.8rem; }
+    #bridgeToast { margin-top: 10px; color: #4ade80; font-weight: 600; font-size: 0.88rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>MCP Vuln Scanner — Static AST & Dynamic JSON-RPC Discovery</h1>
+        <div class="sub">OWASP MCP Top 10 Taint/Sink Analysis • Live Schema Fuzzing • Closed-Loop Ecosystem Bridge</div>
+      </div>
+      <div>
+        <a id="xlsxLink" href="#" class="btn btn-green" style="display:none;">Export GxP Report (.xlsx)</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;color:#38bdf8;">1. Scan Target & Ecosystem Bridge Controls</h3>
+      <div class="row" style="margin-bottom:12px;">
+        <input id="sourcePath" value="examples/vulnerable_target_server.py" placeholder="Python MCP source path" />
+        <input id="serverCmd" value="python examples/vulnerable_target_server.py" placeholder="Live MCP stdio command" />
+        <button class="btn" onclick="triggerScan()">Run AST + Dynamic Scan</button>
+      </div>
+      <div class="row">
+        <button class="btn btn-purple" onclick="pushToProxy()">Sync Lockfile & Policy → MCP Guard Proxy (:8001)</button>
+        <a href="/api/download/eval_studio_cases.json" class="btn btn-slate">Download AI Eval Studio Cases (.json)</a>
+        <a href="/api/download/generated_policy.yaml" class="btn btn-slate">Download Guard Proxy Policy (.yaml)</a>
+      </div>
+      <div id="bridgeToast"></div>
+    </div>
+
+    <div class="kpis">
+      <div class="card"><div class="kpi-label">Critical Vulnerabilities</div><div class="kpi-val" style="color:#f87171" id="kpiCrit">0</div></div>
+      <div class="card"><div class="kpi-label">High Vulnerabilities</div><div class="kpi-val" style="color:#fb923c" id="kpiHigh">0</div></div>
+      <div class="card"><div class="kpi-label">Total Findings</div><div class="kpi-val" id="kpiTotal">0</div></div>
+      <div class="card"><div class="kpi-label">Clean Tools Pinned</div><div class="kpi-val" style="color:#4ade80" id="kpiClean">0</div></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0;color:#38bdf8;">2. Discovered Vulnerabilities & Code/Policy Remediations</h3>
+      <table>
+        <thead>
+          <tr><th>Engine</th><th>OWASP / CWE</th><th>Severity</th><th>Vulnerability</th><th>Location</th><th>Recommended Fix</th></tr>
+        </thead>
+        <tbody id="findingsBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    function renderScan(data) {
+      const s = data.summary || {};
+      document.getElementById('kpiCrit').textContent = s.critical ?? data.critical_count ?? 0;
+      document.getElementById('kpiHigh').textContent = s.high ?? data.high_count ?? 0;
+      document.getElementById('kpiTotal').textContent = s.total ?? data.total_findings ?? 0;
+      document.getElementById('kpiClean').textContent = Object.keys(data.clean_hashes || {}).length;
+
+      const xlsxBtn = document.getElementById('xlsxLink');
+      xlsxBtn.href = `/api/export-xlsx/${data.scan_id}`;
+      xlsxBtn.style.display = 'inline-block';
+
+      document.getElementById('findingsBody').innerHTML = (data.findings || []).map(f => `
+        <tr>
+          <td><code>${f.source}</code></td>
+          <td><code>${f.owasp_mcp} (${f.cwe})</code></td>
+          <td class="sev-${f.severity}">${f.severity}</td>
+          <td><strong>${f.title}</strong><br><span style="color:#94a3b8">${f.detail}</span></td>
+          <td><code>${f.file}${f.line ? ':' + f.line : ''}</code></td>
+          <td>${f.remediation}</td>
+        </tr>
+      `).join('');
+    }
+
+    async function triggerScan() {
+      const source_path = document.getElementById('sourcePath').value.trim();
+      const server_cmd = document.getElementById('serverCmd').value.trim().split(/\s+/);
+      const res = await fetch('/api/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_path, server_cmd })
+      });
+      const data = await res.json();
+      renderScan(data);
+    }
+
+    async function pushToProxy() {
+      const res = await fetch('/api/push-to-guard-proxy', { method: 'POST' });
+      const data = await res.json();
+      const toast = document.getElementById('bridgeToast');
+      toast.style.color = data.status === 'ok' ? '#4ade80' : '#f87171';
+      toast.textContent = data.message;
+    }
+
+    async function loadLatest() {
+      const res = await fetch('/api/history');
+      const data = await res.json();
+      if (data.scans && data.scans.length > 0) {
+        const latest = data.scans[0];
+        latest.summary = { critical: latest.critical_count, high: latest.high_count, total: latest.total_findings };
+        renderScan(latest);
+      }
+    }
+    loadLatest();
+  </script>
+</body>
+</html>

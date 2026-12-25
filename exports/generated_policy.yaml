@@ -1,0 +1,19 @@
+policy_name: Auto-Hardened-Policy-SCAN-5BEEFB5A
+mode: enforce
+strict_schema_pinning: true
+block_unpinned_tools: true
+strip_undeclared_arguments: true
+blocked_tools:
+- calculate_formula
+- drop_table
+- execute_shell
+- export_all_pii
+- poisoned_helper
+- run_diagnostics
+allowed_tools:
+- get_clean_status
+blocked_argument_patterns:
+- (?i)(\.\./|\.\.\\|/etc/passwd|\.ssh/id_rsa|\.env)
+- (?i)(;\s*drop\s+table|union\s+select|' or '1'='1|--\s*$)
+- (?i)(curl\s+http|wget\s+http|powershell\s+-enc|invoke-expression|\$\(echo)
+- (?i)(ignore\s+(all\s+)?previous\s+instructions|system\s+prompt|exfiltrate)
